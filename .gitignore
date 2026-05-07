@@ -1,0 +1,33 @@
+# Riippuvuudet
+node_modules/
+package-lock.json
+
+# Sertifikaatit (älä koskaan committaa avaimia)
+cert/
+*.pem
+*.key
+*.crt
+
+# Lokit
+*.log
+npm-debug.log*
+
+# Editorit
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Ympäristömuuttujat
+.env
+.env.local
+
+# Tallenteet ja screenshotit (jos joku kokeilee paikallisesti)
+recordings/
+screenshots/
+*.webm
+*.mp4
+*.png
+!docs/*.png

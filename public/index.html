@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0a0e27">
+    <title>WebRTC-näytönjako</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>📡 WebRTC-näytönjako</h1>
+            <p class="subtitle">Reaaliaikainen videovirran välitys selainten välillä</p>
+        </header>
+
+        <div class="card">
+            <h2>Valitse rooli</h2>
+            <p class="hint">Avaa tämä sivu kahdella laitteella ja valitse molemmissa eri rooli.</p>
+
+            <div class="role-grid">
+                <a href="/laheta.html" class="role-card role-sender">
+                    <div class="role-icon">📱</div>
+                    <h3>Lähettäjä</h3>
+                    <p>Jaa kameran tai näytön kuva</p>
+                    <span class="role-tag">Yleensä puhelin</span>
+                </a>
+
+                <a href="/vastaanota.html" class="role-card role-receiver">
+                    <div class="role-icon">💻</div>
+                    <h3>Vastaanottaja</h3>
+                    <p>Katsele lähetettyä kuvaa</p>
+                    <span class="role-tag">Yleensä kannettava</span>
+                </a>
+            </div>
+        </div>
+
+        <div class="card info-card">
+            <h2>Miten tämä toimii?</h2>
+            <ol class="how-list">
+                <li>Avaa <strong>vastaanottaja</strong>-sivu kannettavalla</li>
+                <li>Skannaa siellä näkyvä QR-koodi puhelimella, tai avaa lähettäjä-sivu manuaalisesti</li>
+                <li>Vastaanottaja luo huonekoodin automaattisesti</li>
+                <li>Lähettäjä antaa kameran (tai näytön) jakaa</li>
+                <li>Video-virta kulkee suoraan laitteelta toiselle (ei palvelimen kautta)</li>
+            </ol>
+        </div>
+
+        <footer>
+            <p>Vanilla JavaScript · Node.js · Socket.IO · WebRTC</p>
+        </footer>
+    </div>
+</body>
+</html>

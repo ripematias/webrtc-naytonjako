@@ -1,0 +1,27 @@
+{
+  "name": "webrtc-naytonjako",
+  "version": "2.0.0",
+  "description": "WebRTC-pohjainen näytön- ja kameranjako selainten välillä. Vanilla JavaScript + Node.js.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "cert": "openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 -keyout cert/key.pem -out cert/cert.pem -subj \"//CN=localhost\""
+  },
+  "keywords": [
+    "webrtc",
+    "screen-sharing",
+    "video-streaming",
+    "peer-to-peer",
+    "node",
+    "socket.io"
+  ],
+  "author": "Matias Honkamäki",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.18.2",
+    "socket.io": "^4.7.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0a0e27">
+    <title>Vastaanota - WebRTC-näytönjako</title>
+    <link rel="stylesheet" href="/style.css">
+    <style>
+        /* Lisätyyli "Klikkaa toistaaksesi" -kerrosta varten */
+        .play-overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.75);
+            backdrop-filter: blur(4px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            color: white;
+            font-size: 1rem;
+            z-index: 5;
+            transition: opacity 0.2s;
+        }
+        .play-overlay-icon {
+            font-size: 4rem;
+            margin-bottom: 12px;
+        }
+        .play-overlay.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>💻 Vastaanottaja</h1>
+            <p class="subtitle">Vastaanota kameran tai näytön kuva</p>
+        </header>
+
+        <div id="status" class="status">
+            <span class="status-dot"></span>
+            <span class="status-text">Luodaan huonetta...</span>
+        </div>
+
+        <div class="card qr-section" id="qr-card">
+            <h2>Yhdistäminen</h2>
+            <p class="hint">Skannaa QR-koodi puhelimella, tai anna huoneen koodi manuaalisesti lähettäjälle.</p>
+
+            <div class="qr-container" id="qrcode"></div>
+
+            <div class="room-code-display" id="roomCodeDisplay">----</div>
+
+            <div class="qr-url" id="qrUrl">—</div>
+
+            <div class="button-row" style="margin-top: 16px;">
+                <button id="copyUrlBtn" class="secondary">📋 Kopioi linkki</button>
+                <button id="newRoomBtn" class="secondary">🔄 Uusi huone</button>
+            </div>
+        </div>
+
+        <div class="card hidden" id="active-card">
+            <h2>Yhteys aktiivinen</h2>
+
+            <div class="video-container">
+                <video id="remoteVideo" autoplay playsinline muted></video>
+                <div class="play-overlay hidden" id="playOverlay">
+                    <div class="play-overlay-icon">▶️</div>
+                    <div>Klikkaa käynnistääksesi videon</div>
+                </div>
+                <div class="video-overlay">
+                    <span class="video-badge" id="connectionBadge">Yhdistetty</span>
+                    <span class="video-badge" id="durationBadge">0:00</span>
+                </div>
+            </div>
+
+            <div class="button-row">
+                <button id="unmuteBtn" class="secondary">🔇 Ääni päälle</button>
+                <button id="fullscreenBtn" class="secondary">⛶ Koko näyttö</button>
+                <button id="screenshotBtn" class="secondary">📸 Kuva</button>
+                <button id="recordBtn" class="secondary">⏺ Tallenna</button>
+            </div>
+
+            <div class="button-row">
+                <button id="leaveBtn" class="danger">Poistu</button>
+            </div>
+
+            <div class="stats-grid">
+                <div class="stat-box">
+                    <div class="stat-label">Resoluutio</div>
+                    <div class="stat-value" id="statResolution">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">FPS</div>
+                    <div class="stat-value" id="statFps">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">Vastaanotettu</div>
+                    <div class="stat-value" id="statReceived">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">Bittinopeus</div>
+                    <div class="stat-value" id="statBitrate">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">Pakettihäviö</div>
+                    <div class="stat-value" id="statPacketLoss">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">Viive</div>
+                    <div class="stat-value" id="statJitter">—</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- QR-koodi-kirjasto (qrcode-generator, MIT) -->
+    <script src="/qrcode.js"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/shared.js"></script>
+    <script>
+        const socket = io();
+        const qrCard = document.getElementById('qr-card');
+        const activeCard = document.getElementById('active-card');
+        const remoteVideo = document.getElementById('remoteVideo');
+        const playOverlay = document.getElementById('playOverlay');
+        const roomCodeDisplay = document.getElementById('roomCodeDisplay');
+        const qrUrlEl = document.getElementById('qrUrl');
+        const qrcodeEl = document.getElementById('qrcode');
+        const copyUrlBtn = document.getElementById('copyUrlBtn');
+        const newRoomBtn = document.getElementById('newRoomBtn');
+        const unmuteBtn = document.getElementById('unmuteBtn');
+        const fullscreenBtn = document.getElementById('fullscreenBtn');
+        const screenshotBtn = document.getElementById('screenshotBtn');
+        const recordBtn = document.getElementById('recordBtn');
+        const leaveBtn = document.getElementById('leaveBtn');
+        const connectionBadge = document.getElementById('connectionBadge');
+        const durationBadge = document.getElementById('durationBadge');
+
+        let peerConnection = null;
+        let targetSocketId = null;
+        let currentRoomId = null;
+        let lähetysURL = '';
+        let durationTimer = null;
+        let statsTimer = null;
+        let connectStartTime = null;
+        let lastBytes = 0;
+        let lastStatsTime = 0;
+        let mediaRecorder = null;
+        let recordedChunks = [];
+
+        // Pakota videon toisto, ja näytä klikattava overlay jos se ei onnistu
+        async function tryPlay() {
+            try {
+                await remoteVideo.play();
+                playOverlay.classList.add('hidden');
+            } catch (err) {
+                console.warn('Autoplay estetty, näytetään klikkauskerros:', err);
+                playOverlay.classList.remove('hidden');
+            }
+        }
+
+        // Klikkaus-kerros käynnistää videon
+        playOverlay.addEventListener('click', async () => {
+            await tryPlay();
+        });
+
+        // Hae uusi huone palvelimelta
+        async function createNewRoom() {
+            try {
+                setStatus('Luodaan huonetta...', 'warning');
+                const response = await fetch('/api/new-room');
+                const data = await response.json();
+                currentRoomId = data.roomCode;
+                roomCodeDisplay.textContent = currentRoomId;
+
+                const host = window.location.host;
+                lähetysURL = `https://${host}/laheta.html?room=${currentRoomId}`;
+                qrUrlEl.textContent = lähetysURL;
+
+                // Generoi QR-koodi (qrcode-generator API)
+                qrcodeEl.innerHTML = '';
+                if (typeof qrcode === 'undefined') {
+                    qrcodeEl.innerHTML = '<p style="color:#9ca3cc;padding:20px;">QR-koodi ei ladannut, käytä koodia manuaalisesti</p>';
+                } else {
+                    const qr = qrcode(0, 'M');
+                    qr.addData(lähetysURL);
+                    qr.make();
+                    qrcodeEl.innerHTML = qr.createImgTag(6, 4);
+                }
+
+                socket.emit('join-room', currentRoomId);
+                setStatus('Odotetaan lähettäjää huoneeseen ' + currentRoomId, 'warning');
+            } catch (err) {
+                setStatus('Huonetta ei voitu luoda: ' + err.message, 'error');
+            }
+        }
+
+        copyUrlBtn.onclick = async () => {
+            try {
+                await navigator.clipboard.writeText(lähetysURL);
+                showToast('Linkki kopioitu', 'success');
+            } catch {
+                showToast('Kopiointi epäonnistui', 'error');
+            }
+        };
+
+        newRoomBtn.onclick = () => {
+            socket.disconnect();
+            socket.connect();
+            createNewRoom();
+        };
+
+        leaveBtn.onclick = () => {
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+            }
+            if (durationTimer) clearInterval(durationTimer);
+            if (statsTimer) clearInterval(statsTimer);
+
+            remoteVideo.srcObject = null;
+            activeCard.classList.add('hidden');
+            qrCard.classList.remove('hidden');
+            playOverlay.classList.add('hidden');
+            socket.disconnect();
+            socket.connect();
+            createNewRoom();
+        };
+
+        // Ääni päälle/pois -painike
+        unmuteBtn.onclick = async () => {
+            remoteVideo.muted = !remoteVideo.muted;
+            if (remoteVideo.muted) {
+                unmuteBtn.innerHTML = '🔇 Ääni päälle';
+                unmuteBtn.classList.remove('success');
+            } else {
+                unmuteBtn.innerHTML = '🔊 Ääni pois';
+                unmuteBtn.classList.add('success');
+                // Selaimet vaativat play-kutsun jälkeen kun unmute tehdään
+                try {
+                    await remoteVideo.play();
+                } catch (err) {
+                    console.warn('Toistoa ei voitu käynnistää unmute-vaiheessa:', err);
+                }
+            }
+        };
+
+        fullscreenBtn.onclick = () => {
+            if (remoteVideo.requestFullscreen) remoteVideo.requestFullscreen();
+            else if (remoteVideo.webkitRequestFullscreen) remoteVideo.webkitRequestFullscreen();
+        };
+
+        screenshotBtn.onclick = () => {
+            if (!remoteVideo.videoWidth) {
+                showToast('Ei vielä videokuvaa', 'error');
+                return;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = remoteVideo.videoWidth;
+            canvas.height = remoteVideo.videoHeight;
+            canvas.getContext('2d').drawImage(remoteVideo, 0, 0);
+            canvas.toBlob((blob) => {
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `kuva_${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
+                a.click();
+                URL.revokeObjectURL(url);
+                showToast('Kuva tallennettu', 'success');
+            }, 'image/png');
+        };
+
+        recordBtn.onclick = () => {
+            if (!remoteVideo.srcObject) {
+                showToast('Ei aktiivista videota', 'error');
+                return;
+            }
+
+            if (mediaRecorder && mediaRecorder.state === 'recording') {
+                mediaRecorder.stop();
+                recordBtn.innerHTML = '⏺ Tallenna';
+                recordBtn.classList.remove('danger');
+                return;
+            }
+
+            try {
+                const stream = remoteVideo.srcObject;
+                const mimeTypes = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+                const supportedType = mimeTypes.find(t => MediaRecorder.isTypeSupported(t));
+                if (!supportedType) {
+                    showToast('Selaimesi ei tue videon tallennusta', 'error');
+                    return;
+                }
+
+                mediaRecorder = new MediaRecorder(stream, { mimeType: supportedType });
+                recordedChunks = [];
+
+                mediaRecorder.ondataavailable = (e) => {
+                    if (e.data.size > 0) recordedChunks.push(e.data);
+                };
+
+                mediaRecorder.onstop = () => {
+                    const blob = new Blob(recordedChunks, { type: supportedType });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    const ext = supportedType.includes('mp4') ? 'mp4' : 'webm';
+                    a.download = `tallenne_${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    showToast('Tallenne valmis', 'success');
+                };
+
+                mediaRecorder.start(1000);
+                recordBtn.innerHTML = '⏹ Lopeta tallennus';
+                recordBtn.classList.add('danger');
+                showToast('Tallennus aloitettu', 'success');
+            } catch (err) {
+                showToast('Tallennus epäonnistui: ' + err.message, 'error');
+            }
+        };
+
+        socket.on('room-info', (data) => {
+            if (data.otherUsers.length > 0) {
+                setStatus('Lähettäjä on jo huoneessa', 'warning');
+            }
+        });
+
+        socket.on('offer', async (data) => {
+            setStatus('Tarjous saatu, yhdistetään...', 'warning');
+            targetSocketId = data.sender;
+
+            peerConnection = new RTCPeerConnection(RTCConfig);
+
+            peerConnection.ontrack = async (event) => {
+                console.log('ontrack tapahtui, kind:', event.track.kind, 'streams:', event.streams.length);
+                remoteVideo.srcObject = event.streams[0];
+
+                // Vaihda näkymä
+                qrCard.classList.add('hidden');
+                activeCard.classList.remove('hidden');
+                connectionBadge.textContent = 'LIVE';
+                connectStartTime = Date.now();
+                durationTimer = setInterval(() => {
+                    const elapsed = (Date.now() - connectStartTime) / 1000;
+                    durationBadge.textContent = formatDuration(elapsed);
+                }, 1000);
+                setStatus('Yhteys muodostettu — vastaanotetaan kuvaa', 'connected');
+                startStatsCollection();
+
+                // Yritä käynnistää video. Se on muted=true, joten autoplay sallitaan yleensä.
+                // Jos kuitenkin estetään (esim. Safari iPadissa), näytetään klikkauskerros.
+                await tryPlay();
+            };
+
+            // Lisävarmistus: kun video on valmis pelattavaksi, varmista että se pelaa
+            remoteVideo.addEventListener('loadedmetadata', tryPlay);
+            remoteVideo.addEventListener('canplay', tryPlay);
+
+            peerConnection.onicecandidate = (event) => {
+                if (event.candidate) {
+                    socket.emit('ice-candidate', {
+                        target: targetSocketId,
+                        candidate: event.candidate
+                    });
+                }
+            };
+
+            peerConnection.onconnectionstatechange = () => {
+                const state = peerConnection.connectionState;
+                console.log('Yhteyden tila:', state);
+                if (state === 'disconnected' || state === 'failed') {
+                    setStatus('Yhteys katkesi', 'error');
+                    if (statsTimer) clearInterval(statsTimer);
+                    if (durationTimer) clearInterval(durationTimer);
+                }
+            };
+
+            await peerConnection.setRemoteDescription(data.offer);
+            const answer = await peerConnection.createAnswer();
+            await peerConnection.setLocalDescription(answer);
+            socket.emit('answer', { target: targetSocketId, answer: answer });
+        });
+
+        socket.on('ice-candidate', async (data) => {
+            if (peerConnection) {
+                try {
+                    await peerConnection.addIceCandidate(data.candidate);
+                } catch (e) { /* ohitetaan */ }
+            }
+        });
+
+        socket.on('user-left', () => {
+            setStatus('Lähettäjä poistui', 'warning');
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            if (statsTimer) clearInterval(statsTimer);
+            if (durationTimer) clearInterval(durationTimer);
+            remoteVideo.srcObject = null;
+            playOverlay.classList.add('hidden');
+            activeCard.classList.add('hidden');
+            qrCard.classList.remove('hidden');
+        });
+
+        function startStatsCollection() {
+            lastBytes = 0;
+            lastStatsTime = Date.now();
+            statsTimer = setInterval(async () => {
+                if (!peerConnection) return;
+                const stats = await peerConnection.getStats();
+                let bytesReceived = 0;
+                let framesPerSecond = 0;
+                let frameWidth = 0;
+                let frameHeight = 0;
+                let packetsLost = 0;
+                let packetsReceived = 0;
+                let jitter = 0;
+
+                stats.forEach(report => {
+                    if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                        bytesReceived = report.bytesReceived || 0;
+                        framesPerSecond = report.framesPerSecond || 0;
+                        frameWidth = report.frameWidth || 0;
+                        frameHeight = report.frameHeight || 0;
+                        packetsLost = report.packetsLost || 0;
+                        packetsReceived = report.packetsReceived || 0;
+                        jitter = report.jitter || 0;
+                    }
+                });
+
+                const now = Date.now();
+                const elapsedSec = (now - lastStatsTime) / 1000;
+                const bytesDelta = bytesReceived - lastBytes;
+                const bitrate = elapsedSec > 0 ? (bytesDelta * 8) / elapsedSec : 0;
+                const totalPackets = packetsReceived + packetsLost;
+                const lossPercent = totalPackets > 0 ? (packetsLost / totalPackets) * 100 : 0;
+
+                updateStat('statResolution', frameWidth && frameHeight ? `${frameWidth}×${frameHeight}` : '—');
+                updateStat('statFps', framesPerSecond ? framesPerSecond.toFixed(0) : '—');
+                updateStat('statReceived', formatBytes(bytesReceived));
+                updateStat('statBitrate', bitrate > 0 ? formatBitrate(bitrate) : '—');
+                updateStat('statPacketLoss', lossPercent.toFixed(1) + ' %');
+                updateStat('statJitter', (jitter * 1000).toFixed(0) + ' ms');
+
+                const statusEl = document.getElementById('status');
+                if (lossPercent > 5 || jitter > 0.05) {
+                    statusEl.className = 'status warning';
+                } else if (peerConnection.connectionState === 'connected') {
+                    statusEl.className = 'status connected';
+                }
+
+                lastBytes = bytesReceived;
+                lastStatsTime = now;
+            }, 1000);
+        }
+
+        // Käynnistä heti
+        createNewRoom();
+    </script>
+</body>
+</html>

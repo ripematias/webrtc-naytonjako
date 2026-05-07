@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0a0e27">
+    <title>Lähetä - WebRTC-näytönjako</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>📱 Lähettäjä</h1>
+            <p class="subtitle">Jaa kameran tai näytön kuva</p>
+        </header>
+
+        <div id="status" class="status">
+            <span class="status-dot"></span>
+            <span class="status-text">Anna huoneen koodi</span>
+        </div>
+
+        <div class="card" id="setup-card">
+            <h2>Yhdistä huoneeseen</h2>
+            <div class="form-row">
+                <label for="roomId">Huoneen koodi (4 numeroa)</label>
+                <input type="text" id="roomId" placeholder="1234" maxlength="4" pattern="[0-9]{4}" inputmode="numeric">
+            </div>
+            <div class="button-row">
+                <button id="startCameraBtn">📷 Jaa kamera</button>
+                <button id="startScreenBtn" class="secondary">🖥️ Jaa näyttö</button>
+            </div>
+            <p class="hint">Vinkki: vastaanottosivu näyttää huoneen koodin ja QR-koodin.</p>
+        </div>
+
+        <div class="card hidden" id="active-card">
+            <h2>Lähetys käynnissä</h2>
+
+            <div class="video-container">
+                <video id="localVideo" autoplay playsinline muted></video>
+                <div class="video-overlay">
+                    <span class="video-badge" id="cameraBadge">Kamera</span>
+                    <span class="video-badge" id="durationBadge">0:00</span>
+                </div>
+            </div>
+
+            <div class="button-row">
+                <button id="toggleVideoBtn" class="secondary">📹 Video</button>
+                <button id="toggleAudioBtn" class="secondary">🎤 Ääni</button>
+                <button id="switchCameraBtn" class="secondary">🔄 Vaihda kamera</button>
+            </div>
+
+            <div class="button-row">
+                <button id="stopBtn" class="danger">⏹ Lopeta lähetys</button>
+            </div>
+
+            <div class="stats-grid">
+                <div class="stat-box">
+                    <div class="stat-label">Resoluutio</div>
+                    <div class="stat-value" id="statResolution">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">FPS</div>
+                    <div class="stat-value" id="statFps">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">Lähetetty</div>
+                    <div class="stat-value" id="statSent">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">Bittinopeus</div>
+                    <div class="stat-value" id="statBitrate">—</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/shared.js"></script>
+    <script>
+        const socket = io();
+        const startCameraBtn = document.getElementById('startCameraBtn');
+        const startScreenBtn = document.getElementById('startScreenBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const toggleVideoBtn = document.getElementById('toggleVideoBtn');
+        const toggleAudioBtn = document.getElementById('toggleAudioBtn');
+        const switchCameraBtn = document.getElementById('switchCameraBtn');
+        const localVideo = document.getElementById('localVideo');
+        const roomIdInput = document.getElementById('roomId');
+        const setupCard = document.getElementById('setup-card');
+        const activeCard = document.getElementById('active-card');
+        const cameraBadge = document.getElementById('cameraBadge');
+        const durationBadge = document.getElementById('durationBadge');
+
+        let localStream = null;
+        let peerConnection = null;
+        let targetSocketId = null;
+        let currentFacingMode = 'environment'; // 'user' = etukamera, 'environment' = takakamera
+        let sourceType = 'camera'; // 'camera' tai 'screen'
+        let startTime = null;
+        let durationTimer = null;
+        let statsTimer = null;
+        let lastBytes = 0;
+        let lastStatsTime = 0;
+
+        // Tarkista URL-parametri (jos QR-koodista tultiin valmiilla huoneella)
+        const urlParams = new URLSearchParams(window.location.search);
+        if (urlParams.get('room')) {
+            roomIdInput.value = urlParams.get('room');
+        }
+
+        // Vain numerot huonekoodissa
+        roomIdInput.addEventListener('input', (e) => {
+            e.target.value = e.target.value.replace(/[^0-9]/g, '');
+        });
+
+        startCameraBtn.onclick = () => startSharing('camera');
+        startScreenBtn.onclick = () => startSharing('screen');
+
+        async function startSharing(type) {
+            const roomId = roomIdInput.value.trim();
+            if (roomId.length !== 4) {
+                setStatus('Anna 4-numeroinen huoneen koodi', 'error');
+                return;
+            }
+
+            try {
+                setStatus('Pyydetään lupaa ' + (type === 'screen' ? 'näyttöön' : 'kameraan') + '...', 'warning');
+                sourceType = type;
+
+                if (type === 'screen') {
+                    if (!navigator.mediaDevices.getDisplayMedia) {
+                        throw new Error('Selain ei tue näytönjakoa');
+                    }
+                    localStream = await navigator.mediaDevices.getDisplayMedia({
+                        video: { frameRate: { ideal: 30 } },
+                        audio: true
+                    });
+                    cameraBadge.textContent = 'Näyttö';
+                    switchCameraBtn.classList.add('hidden');
+                } else {
+                    localStream = await navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: currentFacingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+                        audio: true
+                    });
+                    cameraBadge.textContent = currentFacingMode === 'user' ? 'Etukamera' : 'Takakamera';
+                }
+
+                localVideo.srcObject = localStream;
+                setupCard.classList.add('hidden');
+                activeCard.classList.remove('hidden');
+
+                socket.emit('join-room', roomId);
+                setStatus('Odotetaan vastaanottajaa huoneessa ' + roomId + '...', 'warning');
+
+                // Käynnistä ajastin
+                startTime = Date.now();
+                durationTimer = setInterval(() => {
+                    const elapsed = (Date.now() - startTime) / 1000;
+                    durationBadge.textContent = formatDuration(elapsed);
+                }, 1000);
+
+                // Käsittele lähettäjän omasta lähetyksestä lähtevä peruutus
+                if (type === 'screen') {
+                    localStream.getVideoTracks()[0].onended = () => {
+                        stopSharing();
+                        showToast('Näytönjako peruutettu', 'warning');
+                    };
+                }
+
+            } catch (err) {
+                setStatus('Virhe: ' + err.message, 'error');
+                console.error(err);
+            }
+        }
+
+        stopBtn.onclick = stopSharing;
+
+        function stopSharing() {
+            if (localStream) {
+                localStream.getTracks().forEach(t => t.stop());
+                localStream = null;
+            }
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            if (durationTimer) clearInterval(durationTimer);
+            if (statsTimer) clearInterval(statsTimer);
+
+            localVideo.srcObject = null;
+            setupCard.classList.remove('hidden');
+            activeCard.classList.add('hidden');
+            switchCameraBtn.classList.remove('hidden');
+            setStatus('Lähetys lopetettu');
+
+            socket.disconnect();
+            socket.connect();
+        }
+
+        toggleVideoBtn.onclick = () => {
+            if (!localStream) return;
+            const track = localStream.getVideoTracks()[0];
+            if (track) {
+                track.enabled = !track.enabled;
+                toggleVideoBtn.textContent = track.enabled ? '📹 Video' : '📵 Video pois';
+                toggleVideoBtn.classList.toggle('danger', !track.enabled);
+            }
+        };
+
+        toggleAudioBtn.onclick = () => {
+            if (!localStream) return;
+            const track = localStream.getAudioTracks()[0];
+            if (track) {
+                track.enabled = !track.enabled;
+                toggleAudioBtn.textContent = track.enabled ? '🎤 Ääni' : '🔇 Ääni pois';
+                toggleAudioBtn.classList.toggle('danger', !track.enabled);
+            }
+        };
+
+        switchCameraBtn.onclick = async () => {
+            if (sourceType !== 'camera' || !localStream) return;
+            currentFacingMode = currentFacingMode === 'user' ? 'environment' : 'user';
+            try {
+                const newStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: currentFacingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+                    audio: true
+                });
+                // Korvaa videoraita peer-yhteydessä ilman uudelleenneuvottelua
+                const newVideoTrack = newStream.getVideoTracks()[0];
+                if (peerConnection) {
+                    const sender = peerConnection.getSenders().find(s => s.track && s.track.kind === 'video');
+                    if (sender) await sender.replaceTrack(newVideoTrack);
+                }
+                // Pysäytä vanhat raidat
+                localStream.getTracks().forEach(t => t.stop());
+                localStream = newStream;
+                localVideo.srcObject = newStream;
+                cameraBadge.textContent = currentFacingMode === 'user' ? 'Etukamera' : 'Takakamera';
+                showToast('Kamera vaihdettu');
+            } catch (err) {
+                showToast('Kameraa ei voitu vaihtaa: ' + err.message, 'error');
+            }
+        };
+
+        // Kun palvelin kertoo kuka on huoneessa
+        socket.on('room-info', async (data) => {
+            if (data.otherUsers.length > 0) {
+                targetSocketId = data.otherUsers[0];
+                await createOffer();
+            }
+        });
+
+        socket.on('user-joined', async (socketId) => {
+            setStatus('Vastaanottaja liittyi! Yhdistetään...', 'warning');
+            targetSocketId = socketId;
+            await createOffer();
+        });
+
+        async function createOffer() {
+            peerConnection = new RTCPeerConnection(RTCConfig);
+
+            localStream.getTracks().forEach(track => {
+                peerConnection.addTrack(track, localStream);
+            });
+
+            peerConnection.onicecandidate = (event) => {
+                if (event.candidate) {
+                    socket.emit('ice-candidate', {
+                        target: targetSocketId,
+                        candidate: event.candidate
+                    });
+                }
+            };
+
+            peerConnection.onconnectionstatechange = () => {
+                const state = peerConnection.connectionState;
+                if (state === 'connected') {
+                    setStatus('Yhteys muodostettu — lähetetään', 'connected');
+                    startStatsCollection();
+                } else if (state === 'disconnected' || state === 'failed') {
+                    setStatus('Yhteys katkesi', 'error');
+                    if (statsTimer) clearInterval(statsTimer);
+                }
+            };
+
+            const offer = await peerConnection.createOffer();
+            await peerConnection.setLocalDescription(offer);
+            socket.emit('offer', { target: targetSocketId, offer: offer });
+        }
+
+        socket.on('answer', async (data) => {
+            await peerConnection.setRemoteDescription(data.answer);
+        });
+
+        socket.on('ice-candidate', async (data) => {
+            if (peerConnection) {
+                try {
+                    await peerConnection.addIceCandidate(data.candidate);
+                } catch (e) { /* ohitetaan */ }
+            }
+        });
+
+        socket.on('user-left', () => {
+            setStatus('Vastaanottaja poistui', 'warning');
+            if (peerConnection) {
+                peerConnection.close();
+                peerConnection = null;
+            }
+            if (statsTimer) clearInterval(statsTimer);
+        });
+
+        // Tilastojen kerääminen WebRTC-yhteydestä
+        function startStatsCollection() {
+            lastBytes = 0;
+            lastStatsTime = Date.now();
+            statsTimer = setInterval(async () => {
+                if (!peerConnection) return;
+                const stats = await peerConnection.getStats();
+                let bytesSent = 0;
+                let framesPerSecond = 0;
+                let frameWidth = 0;
+                let frameHeight = 0;
+
+                stats.forEach(report => {
+                    if (report.type === 'outbound-rtp' && report.kind === 'video') {
+                        bytesSent = report.bytesSent || 0;
+                        framesPerSecond = report.framesPerSecond || 0;
+                        frameWidth = report.frameWidth || 0;
+                        frameHeight = report.frameHeight || 0;
+                    }
+                });
+
+                const now = Date.now();
+                const elapsedSec = (now - lastStatsTime) / 1000;
+                const bytesDelta = bytesSent - lastBytes;
+                const bitrate = elapsedSec > 0 ? (bytesDelta * 8) / elapsedSec : 0;
+
+                updateStat('statResolution', frameWidth && frameHeight ? `${frameWidth}×${frameHeight}` : '—');
+                updateStat('statFps', framesPerSecond ? framesPerSecond.toFixed(0) : '—');
+                updateStat('statSent', formatBytes(bytesSent));
+                updateStat('statBitrate', bitrate > 0 ? formatBitrate(bitrate) : '—');
+
+                lastBytes = bytesSent;
+                lastStatsTime = now;
+            }, 1000);
+        }
+    </script>
+</body>
+</html>
